@@ -737,27 +737,31 @@ export default function Home() {
   // --------------------------------
 
   return (
-    <main className="min-h-screen bg-gray-50 px-6 py-10">
+    <main className="min-h-screen bg-[#f6f7f9] px-4 py-8 text-slate-900 sm:px-6 lg:py-10">
 
       <div className="mx-auto max-w-6xl">
 
         {/* HEADER */}
 
-        <div className="mb-10 text-center">
+        <header className="mb-8 flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-end">
 
-          <h1 className="text-4xl font-bold text-gray-900">
-            Bulk Certificate Generator
-          </h1>
+          <div>
 
-          <p className="mt-3 text-gray-600">
-            Upload a certificate template,
-            import participant names,
-            customize the certificate,
-            and generate certificates
-            in bulk.
+            <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">
+              Bulk Certificate Generator
+            </h1>
+
+            <p className="mt-2 max-w-2xl text-sm text-slate-600 sm:text-base">
+              Upload a certificate template, import participant names from Excel or CSV, position the name, and export every certificate in a single ZIP.
+            </p>
+
+          </div>
+
+          <p className="shrink-0 text-xs font-medium text-slate-500">
+            Runs locally in your browser
           </p>
 
-        </div>
+        </header>
 
         {/* TEMPLATE CARD */}
 
@@ -1546,6 +1550,13 @@ export default function Home() {
           )}
 
         </section>
+
+        <footer className="mt-10 border-t border-slate-200 pt-6 text-center text-sm text-slate-500">
+          Developed by{" "}
+          <span className="font-semibold text-slate-800">
+            Juned Shaikh
+          </span>
+        </footer>
 
       </div>
 
