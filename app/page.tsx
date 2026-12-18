@@ -1,14 +1,51 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as XLSX from "xlsx";
-import { toPng } from "html-to-image";
 import JSZip from "jszip";
 
 type Participant = {
   id: number;
   name: string;
 };
+
+const MAX_CANVAS_DIMENSION = 4096;
+
+function loadTemplateImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+
+    if (!src.startsWith("data:") && !src.startsWith("blob:")) {
+      img.crossOrigin = "anonymous";
+    }
+
+    img.onload = () => {
+      if (typeof img.decode === "function") {
+        img.decode().catch(() => undefined).finally(() => resolve(img));
+      } else {
+        resolve(img);
+      }
+    };
+
+    img.onerror = () => {
+      reject(new Error("Could not load the certificate template image."));
+    };
+
+    img.src = src;
+  });
+}
+
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) {
+        resolve(blob);
+      } else {
+        reject(new Error("Could not encode certificate image as PNG."));
+      }
+    }, "image/png");
+  });
+}
 
 export default function Home() {
   // --------------------------------
@@ -95,13 +132,33 @@ export default function Home() {
   const certificateRef =
     useRef<HTMLDivElement>(null);
 
+  const customTemplateUrlRef =
+    useRef<string | null>(null);
+
   const dragging = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (customTemplateUrlRef.current) {
+        URL.revokeObjectURL(
+          customTemplateUrlRef.current
+        );
+      }
+    };
+  }, []);
 
   // --------------------------------
   // SAMPLE TEMPLATE
   // --------------------------------
 
   function useSampleTemplate() {
+    if (customTemplateUrlRef.current) {
+      URL.revokeObjectURL(
+        customTemplateUrlRef.current
+      );
+      customTemplateUrlRef.current = null;
+    }
+
     setTemplate("/certificate-template.png");
     setTemplateName("Sample Certificate");
     setGeneratedPreview(null);
@@ -123,9 +180,18 @@ export default function Home() {
     const imageUrl =
       URL.createObjectURL(file);
 
+    if (customTemplateUrlRef.current) {
+      URL.revokeObjectURL(
+        customTemplateUrlRef.current
+      );
+    }
+
+    customTemplateUrlRef.current = imageUrl;
+
     setTemplate(imageUrl);
     setTemplateName(file.name);
     setGeneratedPreview(null);
+    event.target.value = "";
   }
 
   // --------------------------------
@@ -321,14 +387,111 @@ export default function Home() {
   }
 
   // --------------------------------
+  // CANVAS CERTIFICATE RENDERER
+  // --------------------------------
+
+  function createCertificateCanvas(
+    templateImage: HTMLImageElement
+  ) {
+    const naturalWidth =
+      templateImage.naturalWidth || 1536;
+    const naturalHeight =
+      templateImage.naturalHeight || 1024;
+
+    const scaleDown = Math.min(
+      1,
+      MAX_CANVAS_DIMENSION /
+        Math.max(naturalWidth, naturalHeight)
+    );
+
+    const outputWidth = Math.max(
+      1,
+      Math.round(naturalWidth * scaleDown)
+    );
+    const outputHeight = Math.max(
+      1,
+      Math.round(naturalHeight * scaleDown)
+    );
+
+    const canvas =
+      document.createElement("canvas");
+    canvas.width = outputWidth;
+    canvas.height = outputHeight;
+
+    const ctx = canvas.getContext("2d");
+
+    if (!ctx) {
+      throw new Error(
+        "Canvas 2D context is not available."
+      );
+    }
+
+    const previewWidth =
+      certificateRef.current?.clientWidth ||
+      outputWidth;
+
+    const fontScale =
+      previewWidth > 0
+        ? outputWidth / previewWidth
+        : 1;
+
+    return {
+      canvas,
+      ctx,
+      outputWidth,
+      outputHeight,
+      fontScale,
+    };
+  }
+
+  function drawCertificateOnCanvas(
+    ctx: CanvasRenderingContext2D,
+    templateImage: HTMLImageElement,
+    outputWidth: number,
+    outputHeight: number,
+    fontScale: number,
+    participantName: string
+  ) {
+    ctx.clearRect(0, 0, outputWidth, outputHeight);
+
+    ctx.shadowColor = "transparent";
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowBlur = 0;
+
+    ctx.drawImage(
+      templateImage,
+      0,
+      0,
+      outputWidth,
+      outputHeight
+    );
+
+    const scaledFontSize =
+      fontSize * fontScale;
+
+    ctx.font = `${fontWeight} ${scaledFontSize}px "${fontFamily}"`;
+    ctx.fillStyle = fontColor;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.12)";
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 1 * fontScale;
+    ctx.shadowBlur = 2 * fontScale;
+
+    const textX =
+      (namePosition.x / 100) * outputWidth;
+    const textY =
+      (namePosition.y / 100) * outputHeight;
+
+    ctx.fillText(participantName, textX, textY);
+  }
+
+  // --------------------------------
   // SINGLE PREVIEW
   // --------------------------------
 
   async function generatePreview() {
-    if (!certificateRef.current) {
-      return;
-    }
-
     if (!selectedParticipant) {
       alert(
         "Please upload an Excel file and select a participant."
@@ -340,16 +503,31 @@ export default function Home() {
     try {
       setIsGeneratingPreview(true);
 
-      const image =
-        await toPng(
-          certificateRef.current,
-          {
-            cacheBust: true,
-            pixelRatio: 2,
-          }
-        );
+      const templateImage =
+        await loadTemplateImage(template);
 
-      setGeneratedPreview(image);
+      const {
+        canvas,
+        ctx,
+        outputWidth,
+        outputHeight,
+        fontScale,
+      } = createCertificateCanvas(
+        templateImage
+      );
+
+      drawCertificateOnCanvas(
+        ctx,
+        templateImage,
+        outputWidth,
+        outputHeight,
+        fontScale,
+        selectedParticipant
+      );
+
+      setGeneratedPreview(
+        canvas.toDataURL("image/png")
+      );
     } catch (error) {
       console.error(
         "Preview generation failed:",
@@ -388,10 +566,6 @@ export default function Home() {
   // --------------------------------
 
   async function generateAllCertificates() {
-    if (!certificateRef.current) {
-      return;
-    }
-
     if (
       participants.length === 0
     ) {
@@ -402,28 +576,35 @@ export default function Home() {
       return;
     }
 
-    const nameElement =
-      certificateRef.current.querySelector(
-        "[data-certificate-name]"
-      ) as HTMLElement | null;
-
-    if (!nameElement) {
-      alert(
-        "Certificate name element could not be found."
-      );
-
-      return;
-    }
-
     try {
       setIsGeneratingAll(true);
       setGenerationProgress(0);
       setGeneratedCount(0);
 
-      const zip = new JSZip();
+      const templateImage =
+        await loadTemplateImage(template);
 
-      const originalName =
-        nameElement.textContent || "";
+      const {
+        canvas,
+        ctx,
+        outputWidth,
+        outputHeight,
+        fontScale,
+      } = createCertificateCanvas(
+        templateImage
+      );
+
+      const zip = new JSZip();
+      const usedFileNames = new Map<
+        string,
+        number
+      >();
+
+      const safePrefix =
+        cleanFileName(
+          certificateFilePrefix
+        ) ||
+        "Certificate";
 
       for (
         let i = 0;
@@ -433,51 +614,36 @@ export default function Home() {
         const participant =
           participants[i];
 
-        nameElement.textContent =
-          participant.name;
-
-        await new Promise<void>(
-          (resolve) => {
-            requestAnimationFrame(
-              () => {
-                requestAnimationFrame(
-                  () => {
-                    resolve();
-                  }
-                );
-              }
-            );
-          }
+        drawCertificateOnCanvas(
+          ctx,
+          templateImage,
+          outputWidth,
+          outputHeight,
+          fontScale,
+          participant.name
         );
 
-        const image =
-          await toPng(
-            certificateRef.current!,
-            {
-              cacheBust: true,
-              pixelRatio: 2,
-            }
-          );
-
-        const response =
-          await fetch(image);
-
         const blob =
-          await response.blob();
+          await canvasToPngBlob(canvas);
 
         const safeName =
           cleanFileName(
             participant.name
           );
 
-        const safePrefix =
-          cleanFileName(
-            certificateFilePrefix
-          ) ||
-          "Certificate";
+        const baseFileName = `${safePrefix}_${safeName || i + 1}`;
+        const seenCount =
+          usedFileNames.get(baseFileName) ||
+          0;
+        usedFileNames.set(
+          baseFileName,
+          seenCount + 1
+        );
 
         const individualFileName =
-          `${safePrefix}_${safeName || i + 1}.png`;
+          seenCount === 0
+            ? `${baseFileName}.png`
+            : `${baseFileName}_${seenCount + 1}.png`;
 
         zip.file(
           individualFileName,
@@ -498,10 +664,13 @@ export default function Home() {
               100
           )
         );
-      }
 
-      nameElement.textContent =
-        originalName;
+        await new Promise<void>(
+          (resolve) => {
+            setTimeout(resolve, 0);
+          }
+        );
+      }
 
       const zipBlob =
         await zip.generateAsync(
@@ -544,9 +713,11 @@ export default function Home() {
 
       link.remove();
 
-      URL.revokeObjectURL(
-        downloadUrl
-      );
+      setTimeout(() => {
+        URL.revokeObjectURL(
+          downloadUrl
+        );
+      }, 1000);
     } catch (error) {
       console.error(
         "Bulk generation failed:",
@@ -870,43 +1041,39 @@ export default function Home() {
                   Font Size
                 </label>
 
-                <select
-                  value={
-                    fontSize
-                  }
-                  onChange={
-                    (event) =>
-                      setFontSize(
-                        Number(
-                          event.target
-                            .value
-                        )
-                      )
-                  }
-                  className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm font-medium text-gray-900 shadow-sm outline-none transition focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
-                >
+                <div className="flex h-[43px] items-center gap-3 rounded-lg border border-gray-300 bg-white px-3 shadow-sm">
 
-                  <option value="24">
-                    Small — 24px
-                  </option>
+                  <input
+                    type="range"
+                    min={12}
+                    max={150}
+                    step={1}
+                    value={
+                      fontSize
+                    }
+                    onChange={
+                      (event) => {
+                        setFontSize(
+                          Number(
+                            event.target
+                              .value
+                          )
+                        );
+                        setGeneratedPreview(
+                          null
+                        );
+                      }
+                    }
+                    className="w-full cursor-pointer accent-blue-600"
+                    aria-label="Font size in pixels"
+                    title="Adjust font size (12px - 150px)"
+                  />
 
-                  <option value="28">
-                    Medium — 28px
-                  </option>
+                  <span className="w-12 shrink-0 text-right text-sm font-semibold text-gray-800">
+                    {fontSize}px
+                  </span>
 
-                  <option value="32">
-                    Large — 32px
-                  </option>
-
-                  <option value="36">
-                    Extra Large — 36px
-                  </option>
-
-                  <option value="42">
-                    Huge — 42px
-                  </option>
-
-                </select>
+                </div>
 
               </div>
 
